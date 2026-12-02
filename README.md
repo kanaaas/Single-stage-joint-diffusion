@@ -61,7 +61,7 @@ listed in `NOTICE`.
 | `configs/` | one configuration per method |
 | `weights/` | download instructions and checksums for the trained weights of every method; see `weights/README.md` |
 | `prediction_samples/` | the stored forecasts behind Table 1 (downloaded separately) and the tables they are checked against; see below and `prediction_samples/README.md` |
-| `eval/` | `reproduce_comparison.py` (checks every cell of Table 1), `run_config.py` (runs one configuration), `check_synthetic.py` (runs every method on the synthetic set), `check_window_alignment.py` and `make_subset_indices.py` |
+| `eval/` | `reproduce_comparison.py` (checks every cell of Table 1), `reproduce_table3.py` (checks every row of Table 3), `run_config.py` (runs one configuration), `check_synthetic.py` (runs every method on the synthetic set), `check_window_alignment.py` and `make_subset_indices.py` |
 | `preprocessing/` | fetches SIRTA's raw files and builds the dataset; see `preprocessing/README.md` |
 | `splits/sirta_2023/` | the training, validation and test lists used in the paper, and `test_window_timestamps.csv` (each of the 1998 test windows' 16 frame timestamps, Europe/Paris local time as in `test_subset_ids.csv`, for `eval/check_window_alignment.py`) |
 | `samples/` | `synthetic_2023/` is shipped: a small synthetic set for trying the code without SIRTA data; `sirta_2023/` is not shipped and is built from SIRTA's files |
@@ -131,7 +131,8 @@ curves, so on its steady windows methods that read the irradiance history, inclu
 almost exact, and only the ramp windows are hard. Xiong does not run on this set: it fits its
 observation-noise term on the validation split, which the set leaves empty.
 
-## Reproduce Table 1
+<details>
+<summary><h2 style="display:inline">Reproduce Table 1</h2></summary>
 
 1. **Data.** SIRTA's data is not redistributed. **Follow `preprocessing/README.md`**: it explains how to request
    FTP access from SIRTA, download the 2023 irradiance files and sky images (about 45 GB), and run the build
@@ -203,6 +204,62 @@ file_h5.main()
 python main.py
 ```
 This produces the same forecasts as the `run_config.py` command above, in `outputs/`.
+
+</details>
+
+<details>
+<summary><h2 style="display:inline">Reproduce Table 3</h2></summary>
+
+Table 3 asks how much irradiance information survives in sky frames, by reading different kinds of frames
+with two readers: the frozen U-Net regressor (`weights/frozen_regressor.pth`) and the proposed model's own
+irradiance head. Every row is an RMSE over the same 1998-window matched test subset as Table 1.
+
+| Frames read | Read by | RMSE [W/m²] |
+|---|---|---|
+| true future frames | frozen U-Net | 63.5 |
+| VAE reconstruction of the true frames | frozen U-Net | 80.1 |
+| last input frame repeated (persistence) | frozen U-Net | 127.9 |
+| generated frames: one member | frozen U-Net | 150.8 |
+| generated frames: mean of ten members | frozen U-Net | 132.2 |
+| denoised estimate of the future sky: one member | irradiance head | 134.6 |
+| denoised estimate of the future sky: mean of ten | irradiance head | 104.1 |
+
+1. **Data, stored forecasts and weights.** Steps 1 and 2 of Reproduce Table 1 above, and the weights as
+   described in `weights/README.md`. Rows 1–3 need the frozen regressor and the future-sky checkpoint
+   (`proposed_joint_future_sky_seed1_ep0959.pth`, whose fine-tuned VAE they use); rows 6–7 read the stored
+   forecasts in `prediction_samples/predictions_db/propFuture.npz`.
+2. **Regenerate the future-sky forecasts.** Rows 4–5 read the regressor's reading of every generated frame
+   (`ens_ghi`), which the stored forecasts do not carry, so the proposed model has to be run once:
+   ```
+   python eval/reproduce_comparison.py --mode regenerate --rows propFuture
+   ```
+   This takes about two hours on one GPU (1998 windows × 10 members × 50 sampling steps) and writes
+   `results/Text2ImageJoint-X0HAT_B4lr1p0E-06/<version>/checkpoints/text2imagejoint_forecast_stats.npz`.
+   It should end with `4/4 point estimates inside the expected 95% CI`. If a completed run already exists
+   under `results/`, the script reuses it instead of running again.
+3. **Score.**
+   ```
+   python eval/reproduce_table3.py
+   ```
+   This computes rows 1–3 on the GPU from your data (a few minutes, mostly loading the image file), finds the
+   newest regenerated run under `results/` for rows 4–5 (or pass it with `--regen-npz PATH`), reads rows 6–7
+   from the stored forecasts, and compares every row with the paper at its printed precision. It should end
+   with `7/7 computed rows match the paper at its printed precision`. Without step 2, rows 4–5 show
+   `NOT RUN` and the other five are still checked.
+
+**Two conventions the table relies on.** Both were checked against the paper's printed values, and the
+script prints the alternative beside each row:
+- *One member* is a single pooled RMSE over every sample, member and horizon together, not the mean of the
+  ten per-member RMSEs (which gives 134.3 instead of 134.6 for the irradiance head).
+- *VAE reconstruction* encodes with the deterministic `latent_dist.mode()`; drawing from the latent
+  distribution with `latent_dist.sample()` gives 80.5 instead of 80.1 (seed set with `--vae-seed`).
+
+**On other GPUs.** The script also reports whether the regenerated irradiance-head forecasts are
+bit-identical to the stored ones. On a GPU other than the RTX 4090 used for the paper they may not be: on an
+RTX 4060 Ti they differed by 0.004 W/m² on average (at most 0.38 W/m²), and every row of Table 3 still
+matched the paper.
+
+</details>
 
 ## Training
 
